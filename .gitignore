@@ -1,0 +1,10 @@
+# Build artefacts
+target/
+# Vault material. None of this belongs in git, ever.
+vault.asb
+passphrase
+*.token
+audit.log
+# Node (only the Pi shim has any)
+node_modules/
+.DS_Store

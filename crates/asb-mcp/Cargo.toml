@@ -1,0 +1,16 @@
+[package]
+name = "asb-mcp"
+description = "MCP stdio adapter for agent-secret-broker (secret_list, secret_resolve)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asb-mcp"
+path = "src/main.rs"
+
+[dependencies]
+asb-core.workspace = true
+serde_json.workspace = true

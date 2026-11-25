@@ -1,0 +1,17 @@
+[package]
+name = "asb"
+description = "Encrypted secret vault CLI for agent-secret-broker (owner side)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asb"
+path = "src/main.rs"
+
+[dependencies]
+asb-core.workspace = true
+serde_json.workspace = true
+libc.workspace = true

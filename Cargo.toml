@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/asb-core",
+    "crates/asb-cli",
+    "crates/asbd",
+    "crates/asb-mcp",
+    "crates/asb-testkit",
+    "crates/asb-it",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/Breinich/agent-secret-broker"
+
+[workspace.dependencies]
+asb-core = { path = "crates/asb-core" }
+asb-testkit = { path = "crates/asb-testkit" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+subtle = "2"
+zeroize = { version = "1", features = ["zeroize_derive"] }
+libc = "0.2"
+
+# Argon2 is pure Rust: unoptimised it is ~10x slower, which would make the test
+# suite slow rather than the product. Optimise dependencies, keep our crates debuggable.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"

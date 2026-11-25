@@ -1,0 +1,13 @@
+[package]
+name = "asb-it"
+description = "Cross-binary integration tests for agent-secret-broker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+asb-testkit.workspace = true
+asb-core.workspace = true
+serde_json.workspace = true

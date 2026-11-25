@@ -1,0 +1,18 @@
+[package]
+name = "asbd"
+description = "Resolver daemon for agent-secret-broker: unix socket, per-caller policy, audit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+default-run = "asbd"
+
+[[bin]]
+name = "asbd"
+path = "src/main.rs"
+
+[dependencies]
+asb-core.workspace = true
+serde_json.workspace = true
+libc.workspace = true
