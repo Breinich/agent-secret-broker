@@ -1,0 +1,22 @@
+# Shape scanning only. This file describes what a credential looks like; it has
+# no idea which values matter on this host. `asb scan` (packaging/asb-scan.timer)
+# covers the values it knows. Neither catches a token nobody described.
+title = "agent-secret-broker"
+
+[extend]
+useDefault = true
+
+# The test suite and the demo need strings that look like credentials. Only
+# files whose credential-shaped values are synthetic belong here — never a real
+# fixture, and never a production path.
+[[allowlists]]
+description = "synthetic fixture values in tests, the demo script and docs"
+paths = [
+  '''crates/asb-testkit/src/lib\.rs''',
+  '''crates/asb-it/tests/.*\.rs''',
+  '''crates/asb-cli/src/.*\.rs''',
+  '''integrations/pi-extension/test/.*\.mjs''',
+  '''scripts/demo\.sh''',
+  '''packaging/pre-push''',
+  '''.gitleaks\.toml''',
+]

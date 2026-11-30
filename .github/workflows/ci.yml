@@ -45,3 +45,17 @@ jobs:
           node-version: "24"
       - name: shim text rules
         run: node --test integrations/pi-extension/test/*.test.mjs
+
+  gitleaks:
+    # Shape scanning: a bare 40-character token has no shape and is invisible
+    # here. Values are covered by `asb scan` on the host, not in CI.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install gitleaks
+        run: |
+          version=8.30.1
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+      - name: gitleaks
+        run: gitleaks dir . --no-banner --redact

@@ -1,0 +1,21 @@
+[Unit]
+Description=agent-secret-broker value scan (asb scan)
+Documentation=https://github.com/Breinich/agent-secret-broker#finding-a-leaked-value
+
+[Service]
+Type=oneshot
+# Same home as asbd.service: the socket and the caller token both live there.
+Environment=ASB_HOME=%h/.local/state/agent-secret-broker
+# Resolved to $ASB_HOME/callers/secret-scanner.token; no passphrase, no vault access.
+Environment=ASB_CALLER_ID=secret-scanner
+# %h/.local/state also holds the broker's own state, which asb scan never enters
+# (ASB_HOME is excluded by construction). A failed unit means exit 1: a hit.
+ExecStart=%h/.local/bin/asb scan --quiet \
+    --path %h/.pi/agent/sessions \
+    --path %h/.orca \
+    --path %h/orca/workspaces \
+    --path %h/.local/state
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
