@@ -3,8 +3,10 @@
 //! Two kinds of command live here and the difference matters:
 //! - **owner commands** (`init`, `set`, `list`, `rm`, `rotate`, `exec`, `audit`)
 //!   open the vault as its owner and bypass caller policy on purpose;
-//! - **caller commands** (`names`, `resolve`) go through the daemon with a caller
-//!   token, exactly like an adapter.
+//! - **caller commands** (`names`, `resolve`, `scan`) go through the daemon with a
+//!   caller token, exactly like an adapter.
+
+mod scan;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -20,7 +22,7 @@ use asb_core::crypto;
 use asb_core::error::AsbError;
 use asb_core::passphrase;
 use asb_core::policy::{self, Caller};
-use asb_core::protocol::{EntryKind, Outcome, RequestPayload};
+use asb_core::protocol::{EntryKind, Outcome, RefusalCode, RequestPayload};
 use asb_core::time::{now_ms, rfc3339_ms};
 use asb_core::vault::{self, Vault};
 
@@ -45,6 +47,9 @@ Callers (these go through the daemon, subject to caller policy):
   asb names [--json]                  names this caller may resolve
   asb resolve --name NAME             value for this caller, or a refusal
   asb status [--json]                 daemon liveness, vault readability, callers
+  asb scan --path DIR [--path DIR ...] [--json] [--quiet]
+                                      find this caller's known values on disk; exit 1
+                                      on a hit, 0 clean, 2 on usage or daemon error
   asb caller add ID --allow GLOB...   register a caller; prints its token file path
   asb caller list                     callers and their allowlists (no tokens)
   asb caller rm ID                    revoke a caller and delete its token file
@@ -58,6 +63,8 @@ enum Failure {
     Usage(String),
     /// The operation failed: exit 1.
     Failed(String),
+    /// The daemon could not answer: exit 2, like a usage error.
+    Unavailable,
 }
 
 type FResult<T> = std::result::Result<T, Failure>;
@@ -96,7 +103,7 @@ struct Parsed {
     rest: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 9] = [
+const VALUE_FLAGS: [&str; 10] = [
     "--ttl",
     "--rule",
     "--length",
@@ -106,6 +113,7 @@ const VALUE_FLAGS: [&str; 9] = [
     "--tail",
     "--env",
     "--name",
+    "--path",
 ];
 
 impl Parsed {
@@ -505,6 +513,7 @@ fn cmd_status(parsed: &Parsed) -> FResult<()> {
         Err(Failure::Failed(message)) | Err(Failure::Usage(message)) => {
             (false, None, Some(message.clone()))
         }
+        Err(Failure::Unavailable) => (false, None, Some("refused: unavailable".to_string())),
     };
     let rules = policy::load(&home);
     let callers: Vec<&String> = rules.callers.keys().collect();
@@ -558,6 +567,104 @@ fn cmd_status(parsed: &Parsed) -> FResult<()> {
         return failed("");
     }
     Ok(())
+}
+
+/// Every name this caller may resolve, with its value. An expired or vanished
+/// entry is skipped rather than fatal: the scan is a sweep, not a transaction.
+fn caller_values(home: &Home, socket: Option<&std::path::Path>) -> FResult<Vec<(String, String)>> {
+    let token = caller_token(home);
+    let names = match client::request(
+        home,
+        &RequestPayload::List,
+        token.as_deref(),
+        socket,
+        Duration::from_secs(5),
+    ) {
+        Outcome::Names(names) => names,
+        // A caller that may read nothing has nothing to search for; that is not a failure.
+        Outcome::Refused(RefusalCode::Denied) => return Ok(Vec::new()),
+        _ => return Err(Failure::Unavailable),
+    };
+    let mut values = Vec::new();
+    for item in names {
+        let payload = RequestPayload::Resolve {
+            name: item.name.clone(),
+        };
+        if let Outcome::Value { value, .. } = client::request(
+            home,
+            &payload,
+            token.as_deref(),
+            socket,
+            Duration::from_secs(5),
+        ) {
+            if !value.is_empty() {
+                values.push((item.name, value));
+            }
+        }
+    }
+    Ok(values)
+}
+
+fn cmd_scan(parsed: &Parsed) -> FResult<()> {
+    let paths: Vec<PathBuf> = parsed
+        .many("--path")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    if paths.is_empty() {
+        return usage("asb scan needs at least one --path DIR");
+    }
+    let quiet = parsed.has("--quiet");
+    let home = Home::resolve();
+    let values = caller_values(&home, parsed.socket().as_deref())?;
+    if values.is_empty() && !quiet {
+        eprintln!("asb scan: this caller may resolve no names, nothing can be matched");
+    }
+    // The vault, its passphrase and the caller tokens live in ASB_HOME; a scanner
+    // that read them would report its own key material. Never entered.
+    let summary = scan::scan(&paths, &values, &[home.root().to_path_buf()]);
+
+    if parsed.has("--json") {
+        let records: Vec<serde_json::Value> = summary
+            .hits
+            .iter()
+            .map(|hit| {
+                json!({
+                    "name": hit.name,
+                    "path": hit.path.display().to_string(),
+                    "line": hit.line,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&records)?);
+    } else {
+        for hit in &summary.hits {
+            println!("{}\t{}:{}", hit.name, hit.path.display(), hit.line);
+        }
+    }
+    if !quiet {
+        // JSON on stdout stays parseable; the human summary goes next to it.
+        let line = format!(
+            "scanned {} files, {} values, {} hits",
+            summary.scanned,
+            values.len(),
+            summary.hits.len()
+        );
+        if parsed.has("--json") {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+        if summary.skipped > 0 {
+            eprintln!("asb scan: skipped {} files", summary.skipped);
+        }
+    }
+    if summary.hits.is_empty() {
+        Ok(())
+    } else {
+        // Exit 1 with no error line: the hits above are the report.
+        failed("")
+    }
 }
 
 fn cmd_caller(parsed: &Parsed) -> FResult<()> {
@@ -704,6 +811,7 @@ fn run() -> FResult<()> {
         Some("names") => cmd_names(&parsed),
         Some("resolve") => cmd_resolve(&parsed),
         Some("status") => cmd_status(&parsed),
+        Some("scan") => cmd_scan(&parsed),
         Some("caller") => cmd_caller(&parsed),
         Some("audit") => cmd_audit(&parsed),
         Some(other) => usage(format!("unknown command '{other}' (try asb --help)")),
@@ -725,6 +833,10 @@ fn main() -> ExitCode {
                 eprintln!("asb: {message}");
             }
             ExitCode::FAILURE
+        }
+        Err(Failure::Unavailable) => {
+            eprintln!("asb: refused: unavailable");
+            ExitCode::from(2)
         }
     }
 }

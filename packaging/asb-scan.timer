@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily value scan for leaked secrets (agent-secret-broker)
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=asb-scan.service
+
+[Install]
+WantedBy=timers.target

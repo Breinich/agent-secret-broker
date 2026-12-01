@@ -1,0 +1,49 @@
+#!/bin/sh
+# Refuse a push whose new commits contain a gitleaks finding.
+#
+# gitleaks matches shapes (ghp_…, AKIA…, xox?-…). `asb scan` matches the values
+# this host's vault knows. Neither catches a token nobody described.
+#
+# Install: cp packaging/pre-push .git/hooks/pre-push   (or point core.hooksPath here)
+# Bypass:  git push --no-verify
+set -u
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "pre-push: gitleaks not installed, shape scan skipped (cargo install gitleaks)" >&2
+    exit 0
+fi
+
+zero=0000000000000000000000000000000000000000
+status=0
+
+scan() {
+    # One invocation decides, a second one prints the redacted findings.
+    gitleaks git --log-opts="$1" --no-banner --redact --exit-code 1 >/dev/null 2>&1
+    code=$?
+    case $code in
+    0) return 0 ;;
+    1)
+        echo "pre-push: gitleaks found a secret shape in $2" >&2
+        gitleaks git --log-opts="$1" --no-banner --redact >&2 || true
+        return 1
+        ;;
+    *)
+        # Anything but a finding (bad range, unreadable repo) must not block a push.
+        echo "pre-push: gitleaks could not scan $2 (exit $code); allowing the push" >&2
+        return 0
+        ;;
+    esac
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue # branch or tag deletion
+    if [ "$remote_sha" = "$zero" ]; then
+        # New ref: every commit not already on a remote.
+        range="$local_sha --not --remotes"
+    else
+        range="$remote_sha..$local_sha"
+    fi
+    scan "$range" "$local_ref" || status=1
+done
+
+exit "$status"
