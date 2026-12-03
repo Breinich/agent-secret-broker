@@ -7,7 +7,7 @@ use crate::config::Home;
 use crate::policy::token_from_env;
 use crate::protocol::{
     EntryKind, NameMeta, Outcome, RefusalCode, RequestPayload, WireRequest, WireResponse,
-    MAX_REQUEST_BYTES,
+    MAX_RESPONSE_BYTES,
 };
 
 /// Ask the daemon. Every transport or protocol problem becomes a refusal: the
@@ -39,7 +39,7 @@ pub fn request(
         return Outcome::Refused(RefusalCode::Unavailable);
     }
     let mut line = String::new();
-    let mut reader = BufReader::new(&stream).take(MAX_REQUEST_BYTES as u64);
+    let mut reader = BufReader::new(&stream).take(MAX_RESPONSE_BYTES as u64);
     if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
         return Outcome::Refused(RefusalCode::Unavailable);
     }

@@ -4,6 +4,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Requests larger than this are refused; the protocol carries names, not payloads.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
+/// Responses do carry one value, so they get room for the largest value plus
+/// JSON escaping. A smaller reader would silently cut a legitimate value.
+pub const MAX_RESPONSE_BYTES: usize = 2 * crate::vault::MAX_VALUE_BYTES + 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
