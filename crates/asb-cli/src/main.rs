@@ -10,7 +10,7 @@ mod scan;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
@@ -33,7 +33,11 @@ asb - encrypted secret vault, owner side
 
 Vault (owner commands; they open the vault directly):
   asb init [--passphrase-file PATH]   create the vault and its passphrase
-  asb set NAME [--ttl 24h] [--rule R] store a value, prompted or on stdin (never argv);
+  asb set NAME [--ttl 24h] [--rule R] [--file PATH]
+                                      store a value, prompted or from the whole of
+                                      stdin (never argv); --file PATH reads the
+                                      value from a file, which is how multi-line
+                                      material (keys, key=...\\nsecret=...) is passed;
                                       --ttl stores it as a 'detected' entry
   asb list [--json]                   names, kinds and expiries; never values
   asb rm NAME                         remove an entry
@@ -103,7 +107,7 @@ struct Parsed {
     rest: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 10] = [
+const VALUE_FLAGS: [&str; 11] = [
     "--ttl",
     "--rule",
     "--length",
@@ -114,6 +118,7 @@ const VALUE_FLAGS: [&str; 10] = [
     "--env",
     "--name",
     "--path",
+    "--file",
 ];
 
 impl Parsed {
@@ -220,20 +225,50 @@ fn read_hidden(prompt: &str) -> FResult<String> {
         eprintln!();
     }
     read?;
-    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+    Ok(line)
 }
 
-fn read_secret_value(label: &str) -> FResult<String> {
-    if !std::io::stdin().is_terminal() {
-        let text = read_stdin_all()?;
-        return Ok(text
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('\r')
-            .to_string());
+/// Strip at most one trailing newline (`\n` or `\r\n`) and keep everything
+/// else verbatim: `key=…\nsecret=…` is one value, not two lines.
+fn strip_one_trailing_newline(mut text: String) -> String {
+    let strip = if text.ends_with("\r\n") {
+        2
+    } else if text.ends_with('\n') {
+        1
+    } else {
+        0
+    };
+    text.truncate(text.len() - strip);
+    text
+}
+
+/// Read a whole value, capped so an oversized stream is refused instead of
+/// buffered whole. The cap keeps room for the trailing newline that is stripped.
+fn read_value(mut reader: impl Read, source: &str) -> FResult<String> {
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take((vault::MAX_VALUE_BYTES + 2) as u64)
+        .read_to_end(&mut bytes)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Failure::Failed(format!("refused: {source} is not valid UTF-8")))?;
+    let value = strip_one_trailing_newline(text);
+    vault::validate_value(&value)?;
+    Ok(value)
+}
+
+fn read_secret_value(label: &str, file: Option<&Path>) -> FResult<String> {
+    if let Some(path) = file {
+        let handle = std::fs::File::open(path)
+            .map_err(|error| Failure::Failed(format!("cannot read {}: {error}", path.display())))?;
+        return read_value(handle, &path.display().to_string());
     }
-    read_hidden(label)
+    if !std::io::stdin().is_terminal() {
+        return read_value(std::io::stdin().lock(), "stdin");
+    }
+    let value = strip_one_trailing_newline(read_hidden(label)?);
+    vault::validate_value(&value)?;
+    Ok(value)
 }
 
 fn load_passphrase(parsed: &Parsed) -> FResult<passphrase::Passphrase> {
@@ -298,17 +333,15 @@ fn cmd_init(parsed: &Parsed) -> FResult<()> {
 
 fn cmd_set(parsed: &Parsed) -> FResult<()> {
     let name = require_name(parsed.positionals.get(1))?;
-    if parsed.has("--passphrase-stdin") {
+    let file = parsed.one("--file").map(PathBuf::from);
+    if parsed.has("--passphrase-stdin") && file.is_none() {
         return usage(
             "asb set reads its value from stdin; --passphrase-stdin cannot be combined with it",
         );
     }
     let ttl = parsed.one("--ttl").map(vault::parse_duration).transpose()?;
     let passphrase = load_passphrase(parsed)?;
-    let value = read_secret_value(&format!("Set '{name}'"))?;
-    if value.is_empty() {
-        return failed("empty values are not stored");
-    }
+    let value = read_secret_value(&format!("Set '{name}'"), file.as_deref())?;
     let entry = vault::make_entry(&value, ttl, parsed.one("--rule"), now_ms())?;
     let detail = match entry.expires_at() {
         None => "registered, permanent".to_string(),
@@ -317,7 +350,7 @@ fn cmd_set(parsed: &Parsed) -> FResult<()> {
     vault::mutate(&Home::resolve(), passphrase.value.as_str(), |vault| {
         vault.insert(&name, entry)
     })?;
-    println!("stored '{name}' ({detail})");
+    println!("stored '{name}' ({detail}, {} bytes)", value.len());
     Ok(())
 }
 
@@ -495,6 +528,9 @@ fn cmd_resolve(parsed: &Parsed) -> FResult<()> {
         Duration::from_secs(5),
     ) {
         Outcome::Value { value, .. } => {
+            if let Err(error) = vault::validate_value(&value) {
+                return failed(error.to_string());
+            }
             println!("{value}");
             Ok(())
         }

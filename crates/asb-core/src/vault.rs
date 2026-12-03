@@ -14,6 +14,13 @@ use crate::protocol::{EntryKind, NameMeta, RefusalCode};
 
 pub const DEFAULT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// The largest value the vault stores: room for a private key or a
+/// `key=…\nsecret=…` pair. Bigger input is a mistaken `set`, not a credential.
+pub const MAX_VALUE_BYTES: usize = 256 * 1024;
+
+/// How many offending offsets a control-character refusal names before it stops.
+const MAX_REPORTED_CONTROL_BYTES: usize = 8;
+
 /// An entry is either permanent (registered) or carries a TTL (detected).
 /// Detected entries exist because an automatically captured value is a guess,
 /// and a guess must not become a permanent vault entry.
@@ -155,6 +162,8 @@ impl Vault {
         match self.entries.get(name) {
             None => Err(RefusalCode::Unknown),
             Some(entry) if entry.is_expired(now) => Err(RefusalCode::Expired),
+            // A value stored before validation existed is still unanswerable.
+            Some(entry) if validate_value(entry.value()).is_err() => Err(RefusalCode::BadRequest),
             Some(entry) => Ok(entry.value()),
         }
     }
@@ -210,10 +219,37 @@ pub fn parse_duration(text: &str) -> Result<i64> {
     Ok(milliseconds)
 }
 
-pub fn make_entry(value: &str, ttl_ms: Option<i64>, rule: Option<&str>, now: i64) -> Result<Entry> {
+/// What may be stored and answered. Newlines are allowed because
+/// `key=…\nsecret=…` is a real credential shape; every other ASCII control
+/// character can only corrupt a value copied into a shell, a config file or a
+/// terminal, so it is refused with the byte offsets that carry it.
+pub fn validate_value(value: &str) -> Result<()> {
     if value.is_empty() {
-        return Err(AsbError::Invalid("empty values are not stored".into()));
+        return Err(AsbError::Invalid("refused: the value is empty".into()));
     }
+    if value.len() > MAX_VALUE_BYTES {
+        return Err(AsbError::Invalid(format!(
+            "refused: the value is larger than the {MAX_VALUE_BYTES}-byte limit"
+        )));
+    }
+    let positions: Vec<String> = value
+        .bytes()
+        .enumerate()
+        .filter(|(_, byte)| (*byte < 0x20 && *byte != b'\n') || *byte == 0x7f)
+        .take(MAX_REPORTED_CONTROL_BYTES)
+        .map(|(offset, byte)| format!("{offset} (0x{byte:02x})"))
+        .collect();
+    if positions.is_empty() {
+        return Ok(());
+    }
+    Err(AsbError::Invalid(format!(
+        "refused: the value contains a control character at byte {}; newlines are the only control character a value may contain",
+        positions.join(", ")
+    )))
+}
+
+pub fn make_entry(value: &str, ttl_ms: Option<i64>, rule: Option<&str>, now: i64) -> Result<Entry> {
+    validate_value(value)?;
     Ok(match ttl_ms {
         None => Entry::Registered {
             value: value.to_string(),
@@ -351,5 +387,55 @@ mod tests {
             .insert("b", make_entry("2", Some(5000), Some("rule"), 100).unwrap())
             .unwrap();
         assert_eq!(Vault::parse(&vault.to_bytes().unwrap()).unwrap(), vault);
+    }
+
+    #[test]
+    fn a_multiline_value_is_a_valid_value() {
+        assert!(validate_value("key=abc\nsecret=def").is_ok());
+        let entry = make_entry("key=abc\nsecret=def", None, None, 1).unwrap();
+        assert_eq!(entry.value(), "key=abc\nsecret=def");
+    }
+
+    #[test]
+    fn an_empty_value_is_refused_with_the_stated_reason() {
+        assert_eq!(
+            validate_value("").unwrap_err().to_string(),
+            "refused: the value is empty"
+        );
+        assert!(make_entry("", None, None, 1).is_err());
+    }
+
+    #[test]
+    fn a_control_character_is_refused_by_position() {
+        for (value, position) in [("ab\0cd", 2), ("abc\x1bdef", 3), ("a\r\nb", 1)] {
+            let message = validate_value(value).unwrap_err().to_string();
+            assert!(
+                message.contains(&format!("at byte {position} (")),
+                "{value:?} should name byte {position}: {message}"
+            );
+        }
+        // A single trailing newline is stripped before validation; an interior
+        // newline is the one control character that is content.
+        assert!(validate_value("line1\nline2").is_ok());
+    }
+
+    #[test]
+    fn an_oversized_value_is_refused_by_limit_not_truncated() {
+        let big = "a".repeat(MAX_VALUE_BYTES);
+        assert!(validate_value(&big).is_ok());
+        let message = validate_value(&format!("{big}a")).unwrap_err().to_string();
+        assert!(message.contains(&MAX_VALUE_BYTES.to_string()), "{message}");
+    }
+
+    #[test]
+    fn a_legacy_control_value_resolves_as_bad_request() {
+        let mut vault = Vault::default();
+        // Bypasses make_entry on purpose: this is what an older writer stored.
+        vault.insert("legacy", registered("value\x1b")).unwrap();
+        assert_eq!(
+            vault.resolve("legacy", 0),
+            Err(RefusalCode::BadRequest),
+            "an unstorable value must not be answered"
+        );
     }
 }

@@ -99,7 +99,8 @@ Every entry is either **registered** (permanent, what `asb set` creates) or **de
 
 ```
 asb init [--passphrase-file PATH]
-asb set NAME [--ttl 24h] [--rule R]     # value prompted (never argv) or on stdin
+asb set NAME [--ttl 24h] [--rule R] [--file PATH]
+                                        # value prompted, the whole of stdin, or a file; never argv
 asb list [--json]                       # owner view: names, kinds, expiries
 asb rm NAME
 asb rotate NAME [--length 32]           # new random value, printed once

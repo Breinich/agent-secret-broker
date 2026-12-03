@@ -216,6 +216,16 @@ fn respond(home: &Home, line: &str, peer: Option<u32>) -> WireResponse {
                     "expired",
                     WireResponse::refusal(RefusalCode::Expired),
                 ),
+                // Refuse a legacy value that could never be a credential rather
+                // than print control characters into a caller's session.
+                Some(entry) if vault::validate_value(entry.value()).is_err() => audited(
+                    home,
+                    &caller,
+                    "resolve",
+                    Some(&name),
+                    "invalid",
+                    WireResponse::refusal(RefusalCode::BadRequest),
+                ),
                 Some(entry) => audited(
                     home,
                     &caller,
